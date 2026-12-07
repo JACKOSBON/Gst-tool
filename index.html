@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meesho to GSTR-1 JSON Generator</title>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+    .container { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 1.6rem; margin-bottom: 6px; color: #38bdf8; }
+    p.sub { color: #94a3b8; margin-top: 0; font-size: 0.92rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; font-weight: 600; }
+    input[type="file"], input[type="text"], input[type="number"] {
+      width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569;
+      background: #0f172a; color: #f8fafc; font-size: 0.9rem;
+    }
+    button {
+      background: #0284c7; color: #fff; border: none; padding: 12px 20px;
+      border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.95rem;
+    }
+    button:hover { background: #0369a1; }
+    button.green { background: #16a34a; }
+    button.green:hover { background: #15803d; }
+    .stat-box { background: #0f172a; padding: 14px; border-radius: 8px; border: 1px solid #334155; }
+    .stat-label { font-size: 0.8rem; color: #94a3b8; }
+    .stat-val { font-size: 1.25rem; font-weight: 700; margin-top: 4px; color: #f8fafc; }
+    .neg { color: #f87171; }
+    .pos { color: #4ade80; }
+    .alert { background: #451a03; border: 1px solid #d97706; color: #fde68a; padding: 12px; border-radius: 8px; margin-bottom: 14px; font-size: 0.9rem; display: none; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.85rem; }
+    th, td { border: 1px solid #334155; padding: 8px 10px; text-align: left; }
+    th { background: #0f172a; color: #38bdf8; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Meesho → GSTR-1 JSON Generator</h1>
+    <p class="sub">100% Browser-based tool. Koi data server par upload nahi hota.</p>
+
+    <div class="card">
+      <div class="grid">
+        <div>
+          <label>1. Meesho Sales Report (tcs_sales.xlsx)</label>
+          <input type="file" id="salesFile" accept=".xlsx,.xls,.csv" />
+        </div>
+        <div>
+          <label>2. Meesho Returns Report (tcs_sales_return.xlsx)</label>
+          <input type="file" id="returnsFile" accept=".xlsx,.xls,.csv" />
+        </div>
+      </div>
+      <div style="margin-top: 16px;">
+        <button onclick="processFiles()">Calculate & Preview Data</button>
+      </div>
+    </div>
+
+    <div id="resultsSection" class="hidden">
+      <div id="negAlert" class="alert"></div>
+
+      <div class="card">
+        <div class="grid">
+          <div class="stat-box">
+            <div class="stat-label">Total Sales Orders / Value</div>
+            <div class="stat-val" id="statSales">₹0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Total Returns / Cancellations</div>
+            <div class="stat-val neg" id="statReturns">₹0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Net Taxable Value</div>
+            <div class="stat-val" id="statNet">₹0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Net GST (IGST + CGST + SGST)</div>
+            <div class="stat-val" id="statTax">₹0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0; color:#38bdf8;">Filing & Table 13 (Documents) Details</h3>
+        <div class="grid">
+          <div>
+            <label>Seller GSTIN</label>
+            <input type="text" id="sellerGstin" />
+          </div>
+          <div>
+            <label>Filing Period (MMYYYY)</label>
+            <input type="text" id="filingPeriod" placeholder="102026" />
+          </div>
+          <div>
+            <label>Invoice From</label>
+            <input type="text" id="docFrom" value="1" />
+          </div>
+          <div>
+            <label>Invoice To</label>
+            <input type="text" id="docTo" value="1" />
+          </div>
+          <div>
+            <label>Total Invoices</label>
+            <input type="number" id="docTotal" value="1" />
+          </div>
+          <div>
+            <label>Cancelled Invoices</label>
+            <input type="number" id="docCancel" value="0" />
+          </div>
+        </div>
+        <div style="margin-top: 16px;">
+          <button class="green" onclick="downloadGSTR1JSON()">Download GSTR-1 JSON</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0; color:#38bdf8;">State-wise B2CS Summary (Table 7)</h3>
+        <div style="overflow-x:auto;">
+          <table id="b2csTable">
+            <thead>
+              <tr>
+                <th>State (POS)</th>
+                <th>Type</th>
+                <th>Rate (%)</th>
+                <th>Net Taxable (₹)</th>
+                <th>IGST (₹)</th>
+                <th>CGST (₹)</th>
+                <th>SGST (₹)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STATE_CODES = {
+      "JAMMU AND KASHMIR": "01", "HIMACHAL PRADESH": "02", "PUNJAB": "03",
+      "CHANDIGARH": "04", "UTTARAKHAND": "05", "UTTARANCHAL": "05", "HARYANA": "06",
+      "DELHI": "07", "NCT OF DELHI": "07", "RAJASTHAN": "08", "UTTAR PRADESH": "09",
+      "BIHAR": "10", "SIKKIM": "11", "ARUNACHAL PRADESH": "12", "NAGALAND": "13",
+      "MANIPUR": "14", "MIZORAM": "15", "TRIPURA": "16", "MEGHALAYA": "17",
+      "ASSAM": "18", "WEST BENGAL": "19", "JHARKHAND": "20", "ODISHA": "21",
+      "ORISSA": "21", "CHHATTISGARH": "22", "MADHYA PRADESH": "23", "GUJARAT": "24",
+      "DAMAN AND DIU": "26", "DADRA AND NAGAR HAVELI": "26",
+      "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "26", "MAHARASHTRA": "27",
+      "ANDHRA PRADESH": "37", "KARNATAKA": "29", "GOA": "30", "LAKSHADWEEP": "31",
+      "KERALA": "32", "TAMIL NADU": "33", "PUDUCHERRY": "34", "PONDICHERRY": "34",
+      "ANDAMAN AND NICOBAR ISLANDS": "35", "TELANGANA": "36", "LADAKH": "38"
+    };
+
+    let processedData = null;
+
+    function round2(num) {
+      return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
+    }
+
+    function readExcel(file) {
+      return new Promise((resolve, reject) => {
+        if (!file) return resolve([]);
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const data = new Uint8Array(e.target.result);
+          const wb = XLSX.read(data, { type: "array" });
+          const firstSheet = wb.SheetNames[0];
+          const rows = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: "" });
+          resolve(rows);
+        };
+        reader.onerror = reject;
+        reader.readAsArrayBuffer(file);
+      });
+    }
+
+    async function processFiles() {
+      const salesFile = document.getElementById("salesFile").files[0];
+      const returnsFile = document.getElementById("returnsFile").files[0];
+
+      if (!salesFile && !returnsFile) {
+        alert("Kam se kam ek Excel file select karein.");
+        return;
+      }
+
+      const sales = await readExcel(salesFile);
+      const returns = await readExcel(returnsFile);
+      const sample = sales[0] || returns[0] || {};
+
+      const gstin = String(sample.gstin || "").trim().toUpperCase();
+      const sellerStateCode = gstin.substring(0, 2) || "07";
+      const ecoGstin = String(sample.eco_tcs_gstin || "07AARCM9332R1CQ").trim().toUpperCase();
+      const month = String(sample.month_number || "10").padStart(2, "0");
+      const year = String(sample.financial_year || new Date().getFullYear());
+      const fp = `${month}${year}`;
+
+      let totalSalesTaxable = 0, totalSalesTax = 0;
+      let totalRetTaxable = 0, totalRetTax = 0;
+
+      const b2csMap = {};
+      const hsnMap = {};
+
+      function addRow(row, multiplier) {
+        const stateName = String(row.end_customer_state_new || "").trim().toUpperCase();
+        const pos = STATE_CODES[stateName] || sellerStateCode;
+        const rate = Number(row.gst_rate) || 5;
+        const taxable = (Number(row.total_taxable_sale_value) || 0) * multiplier;
+        const tax = (Number(row.tax_amount) || 0) * multiplier;
+        const qty = (Number(row.quantity) || 1) * multiplier;
+        const hsn = String(row.hsn_code || "6204").trim();
+
+        if (multiplier > 0) {
+          totalSalesTaxable += taxable;
+          totalSalesTax += tax;
+        } else {
+          totalRetTaxable += Math.abs(taxable);
+          totalRetTax += Math.abs(tax);
+        }
+
+        const isIntra = pos === sellerStateCode;
+        const key = `${pos}_${rate}`;
+        if (!b2csMap[key]) {
+          b2csMap[key] = { pos, sply_ty: isIntra ? "INTRA" : "INTER", rt: rate, txval: 0, iamt: 0, camt: 0, samt: 0 };
+        }
+        b2csMap[key].txval += taxable;
+        if (isIntra) {
+          b2csMap[key].camt += tax / 2;
+          b2csMap[key].samt += tax / 2;
+        } else {
+          b2csMap[key].iamt += tax;
+        }
+
+        const hKey = `${hsn}_${rate}`;
+        if (!hsnMap[hKey]) {
+          hsnMap[hKey] = { hsn_sc: hsn, rt: rate, qty: 0, txval: 0, iamt: 0, camt: 0, samt: 0 };
+        }
+        hsnMap[hKey].qty += qty;
+        hsnMap[hKey].txval += taxable;
+        if (isIntra) {
+          hsnMap[hKey].camt += tax / 2;
+          hsnMap[hKey].samt += tax / 2;
+        } else {
+          hsnMap[hKey].iamt += tax;
+        }
+      }
+
+      sales.forEach(r => addRow(r, 1));
+      returns.forEach(r => addRow(r, -1));
+
+      const netTaxable = round2(totalSalesTaxable - totalRetTaxable);
+      const netTax = round2(totalSalesTax - totalRetTax);
+
+      // Update UI
+      document.getElementById("resultsSection").classList.remove("hidden");
+      document.getElementById("sellerGstin").value = gstin;
+      document.getElementById("filingPeriod").value = fp;
+      document.getElementById("statSales").innerText = `${sales.length} orders | ₹${round2(totalSalesTaxable)}`;
+      document.getElementById("statReturns").innerText = `${returns.length} returns | ₹${round2(totalRetTaxable)}`;
+      document.getElementById("statNet").innerText = `₹${netTaxable}`;
+      document.getElementById("statNet").className = "stat-val " + (netTaxable < 0 ? "neg" : "pos");
+      document.getElementById("statTax").innerText = `₹${netTax}`;
+
+      const negAlert = document.getElementById("negAlert");
+      if (netTaxable <= 0) {
+        negAlert.style.display = "block";
+        negAlert.innerText = `Warning: Net Taxable Value negative/zero (₹${netTaxable}) hai. GST Portal negative B2CS accept nahi karta, isliye JSON mein Zero-Entry (07-Delhi, ₹0) aur Table 13 (1 issued, 1 cancelled) set kar diya gaya hai. Is balance ko agle mahine adjust karein.`;
+        document.getElementById("docFrom").value = "1";
+        document.getElementById("docTo").value = "1";
+        document.getElementById("docTotal").value = 1;
+        document.getElementById("docCancel").value = 1;
+      } else {
+        negAlert.style.display = "none";
+        document.getElementById("docFrom").value = "1";
+        document.getElementById("docTo").value = String(sales.length || 1);
+        document.getElementById("docTotal").value = sales.length || 1;
+        document.getElementById("docCancel").value = 0;
+      }
+
+      const tbody = document.querySelector("#b2csTable tbody");
+      tbody.innerHTML = "";
+      Object.values(b2csMap).forEach(row => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${row.pos}</td>
+          <td>${row.sply_ty}</td>
+          <td>${row.rt}%</td>
+          <td>${round2(row.txval)}</td>
+          <td>${round2(row.iamt)}</td>
+          <td>${round2(row.camt)}</td>
+          <td>${round2(row.samt)}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      processedData = { sellerStateCode, ecoGstin, netTaxable, b2csMap, hsnMap };
+    }
+
+    function downloadGSTR1JSON() {
+      if (!processedData) return;
+      const gstin = document.getElementById("sellerGstin").value.trim().toUpperCase();
+      const fp = document.getElementById("filingPeriod").value.trim();
+      const docFrom = document.getElementById("docFrom").value.trim();
+      const docTo = document.getElementById("docTo").value.trim();
+      const docTotal = Number(document.getElementById("docTotal").value) || 0;
+      const docCancel = Number(document.getElementById("docCancel").value) || 0;
+      const netIssue = Math.max(0, docTotal - docCancel);
+
+      const gstr1 = {
+        gstin: gstin,
+        fp: fp,
+        version: "GST3.1.6",
+        hash: "hash",
+        b2cs: [],
+        doc_issue: {
+          doc_det: [{
+            doc_num: 1,
+            docs: [{
+              num: 1,
+              from: docFrom,
+              to: docTo,
+              totnum: docTotal,
+              cancel: docCancel,
+              net_issue: netIssue
+            }]
+          }]
+        }
+      };
+
+      if (processedData.netTaxable <= 0) {
+        // Zero entry workaround for negative net sales
+        gstr1.b2cs.push({
+          sply_ty: "INTRA",
+          rt: 5,
+          typ: "OE",
+          pos: processedData.sellerStateCode,
+          txval: 0,
+          camt: 0,
+          samt: 0,
+          csamt: 0
+        });
+      } else {
+        let totalEcoTaxable = 0, totalEcoIgst = 0, totalEcoCgst = 0, totalEcoSgst = 0;
+
+        Object.values(processedData.b2csMap).forEach(r => {
+          const txval = round2(r.txval);
+          if (txval <= 0) return; // Skip negative state rows
+          const item = {
+            sply_ty: r.sply_ty,
+            rt: r.rt,
+            typ: "OE",
+            pos: r.pos,
+            txval: txval,
+            csamt: 0
+          };
+          if (r.sply_ty === "INTRA") {
+            item.camt = round2(r.camt);
+            item.samt = round2(r.samt);
+            totalEcoCgst += item.camt;
+            totalEcoSgst += item.samt;
+          } else {
+            item.iamt = round2(r.iamt);
+            totalEcoIgst += item.iamt;
+          }
+          totalEcoTaxable += txval;
+          gstr1.b2cs.push(item);
+        });
+
+        // Table 12: HSN Summary
+        const hsnData = [];
+        let hIdx = 1;
+        Object.values(processedData.hsnMap).forEach(h => {
+          if (round2(h.txval) <= 0) return;
+          hsnData.push({
+            num: hIdx++,
+            hsn_sc: h.hsn_sc,
+            uqc: "PCS",
+            qty: Math.max(0, round2(h.qty)),
+            rt: h.rt,
+            txval: round2(h.txval),
+            iamt: round2(h.iamt),
+            camt: round2(h.camt),
+            samt: round2(h.samt),
+            csamt: 0
+          });
+        });
+        if (hsnData.length > 0) {
+          gstr1.hsn = { data: hsnData };
+        }
+
+        // Table 14(a): E-commerce Supplies (Meesho TCS)
+        gstr1.supeco = {
+          clttx: [{
+            etin: processedData.ecoGstin,
+            suppval: round2(totalEcoTaxable),
+            igst: round2(totalEcoIgst),
+            cgst: round2(totalEcoCgst),
+            sgst: round2(totalEcoSgst),
+            cess: 0,
+            flag: "N"
+          }]
+        };
+      }
+
+      const blob = new Blob([JSON.stringify(gstr1, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `GSTR1_${gstin}_${fp}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  </script>
+</body>
+</html>
